@@ -38,7 +38,7 @@ comes from it.
 | 1 | First job | env, DataStream, lazy graph, `execute`, parallelism, chaining, Web UI | every job | 30 m |
 | 2 | Per-vessel stream | `keyBy`, key groups, rolling `reduce`, Flink type system (records as POJOs) | everywhere, keyed by `shipId` | 30 m |
 | 3 | Clean AIS | `KeyedProcessFunction`, `ValueState`, `open()`, **operator test harness** | `AisFusionFilter`, `GeospatialAssetsDeduplicator` | 60 m |
-| 4 | Match zones | `RichFlatMapFunction`, `open()` lifecycle, serializable functions | `BroadcastGeoMatchingProcessor` (static here) | 30 m |
+| 4 | Match zones | `RichMapFunction`, `open()` lifecycle, serializable functions, Kryo | `BroadcastGeoMatchingProcessor` (static here) | 30 m |
 | 5 | Enter / exit events | state as previous-snapshot diff, pure transition function | `GeometryEventsProcessor` | 60 m |
 | 6 | Calls | `MapState`, side outputs (`OutputTag`) | `GeometryCallsProcessor`, `SpoofingFilter`, `ZoneCalls` | 45 m |
 | 7 | Event time | watermarks, out-of-orderness, late data, event-time **timers** | GE's *different* choice: `noWatermarks` + `TimeBarrier` | 75 m |
@@ -169,27 +169,57 @@ would pass every other test and fail that one. Don't read it as a trap: it's the
 
 ## Task 4: match zones (30 m)
 
-**Concept.** Not every operator needs state. `RichFlatMapFunction` has the same `open()` lifecycle
-but no keyed context. Every function you pass to Flink is **serialized** and shipped to each subtask.
-Fields must be `Serializable`, and heavy things (indexes, clients, connections) are built in `open()`
-and marked `transient`.
+**Concept.** Not every operator needs state. A `RichMapFunction` has the same `open()` lifecycle as the
+`KeyedProcessFunction` from Task 3, but no keyed context and no state. What's new here is **where your
+code runs**:
+- The **constructor** runs once, in `main()`, on the machine that submits the job.
+- Flink then **serializes the function object** (plain Java serialization) and ships it to every parallel
+  subtask. All non-`transient` fields must be `Serializable`.
+- `open()` runs on each subtask, on the TaskManager, before the first record. Heavy or non-serializable
+  things (indexes, clients, connections) are built there and marked `transient`.
+
+It's `map`, not `flatMap`, because we emit **exactly one** result per input. `flatMap` is for 0..N.
 
 **Kpler.** `GE/geometry_events/BroadcastGeoMatchingProcessor.java` +
 `GE/geometry_events/GeospatialAssetIndex.java`: GE matches each AIS message against an R-tree of
-polygons. Ours is a linear scan over 3 boxes, which is fine.
+polygons, built from reference data. Ours is a linear scan over 3 boxes, which is fine. Reference data
+is validated before use: see `GE/geometry_events/GeospatialAssetValidator.java`.
 
-**Do.**
-- Add a record `ZoneMatch(AisPosition position, Set<String> zoneIds)`. Wait: think about which
-  `Set` implementation, and what Flink does with an interface-typed field (re-check Task 2's
-  `disableGenericTypes`). Consider `List<String>` sorted, or a `String[]`; pick and justify.
-- `ZoneMatcher extends RichFlatMapFunction<AisPosition, ZoneMatch>`, taking `List<Zone>` in its
-  constructor. Emit a `ZoneMatch` for **every** position, even with no zones. (Why that matters is
-  Task 5.)
-- Chain it: `source → keyBy → AisCleaner → ZoneMatcher`.
+**Do.** Syntax: `CHEATSHEET.md`, part 4. Four classes:
+1. `vessel.domain.ZoneMatch`, a record: `ZoneMatch(AisPosition position, List<String> zoneIds)`.
+2. `vessel.functions.ZoneMatcher extends RichMapFunction<AisPosition, ZoneMatch>`, constructor
+   `ZoneMatcher(List<Zone> zones)`.
+   - For **every** position, emit one `ZoneMatch` with the ids of all zones that contain it, in the
+     **order the zones were given**. Outside all zones, `zoneIds` is empty, but you still emit.
+     (Task 5 detects an EXIT from an empty match.)
+   - In `open()`, throw `IllegalArgumentException` if two zones share an id. The constructor must not
+     throw. Reference data is checked where the function starts, not where it's built.
+3. `vessel.jobs.Task04ZoneMatchingJob` with
+   `public static DataStream<ZoneMatch> matchZones(DataStream<AisPosition> cleaned, List<Zone> zones)`
+   (`.name(...)`, `.uid(...)`), and a `main`: sample data → `Task03CleaningJob.clean(...)` →
+   `matchZones(...)` → `print()`, parallelism 2.
+4. Whatever `Zone` needs so that the job can start. Run the job test and read the error.
 
-**Question.** After `AisCleaner`, the stream is no longer a `KeyedStream`. Do you need to `keyBy`
-again before Task 5? What does it cost, and how did GE avoid it? (Look again at Task 2's
-`reinterpretAsKeyedStream`.)
+**Tests.** Claude's `ZoneMatcherTest` (harness for non-keyed operators) and `Task04ZoneMatchingJobTest`
+(whole pipeline on a MiniCluster, parallelism 1, 2 and 4). Read both: the harness never serializes
+the function, which is why the test class has explicit serialization tests, and why the job test is
+the one that tells you the truth about a real run.
+
+**Expected.** 26 matches. Ship 1001: sea, anchorage ×6, port ×8, sea. Ship 1002: sea, Dover Strait ×3, sea ×2.
+Ship 1003 (cleaned): sea, anchorage ×3.
+
+**Questions:**
+1. Where does each of these run, and how many times: the `ZoneMatcher` constructor, `open()` and
+   `map()`? (Job with parallelism 2 and 26 records.)
+2. `TypeInformation.of(ZoneMatch.class)` shows `zoneIds` as `GenericType<java.util.List>`. What does that
+   mean for how the field is serialized? Run the pipeline with `env.getConfig().disableGenericTypes()` as in
+   Task 2: what happens? Name two ways to avoid the problem and what each costs.
+3. After `AisCleaner`, the stream is no longer a `KeyedStream`. Do you need to `keyBy` again before
+   Task 5? What does it cost, and how did GE avoid it? (Look again at Task 2's
+   `reinterpretAsKeyedStream`.)
+
+*If the job test fails with a `NullPointerException` deep inside Kryo, it isn't your matching logic.
+Question 2 is about exactly that: which `List` implementation did you build?*
 
 ---
 

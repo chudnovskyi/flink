@@ -295,3 +295,104 @@ OperatorSubtaskState snapshot = harness.snapshot(1L, 1L);    // what a checkpoin
 ```
 A second harness with `initializeState(snapshot)` before `open()` simulates a restart. That's how GE tests
 recovery (`GE-test/common/flink/OperatorRecoveryTestUtils.java`).
+
+---
+
+## Part 4: rich functions, function serialization, Kryo (Task 4)
+
+### `RichMapFunction`: a `map` with a lifecycle
+
+```java
+public class WatchedShipTagger extends RichMapFunction<AisPosition, String> {
+  //                                                    ^ in         ^ out
+
+  private final List<Integer> watchedShipIds;   // set in the constructor: must be Serializable
+  private transient Set<Integer> watched;       // built in open(): never serialized
+
+  public WatchedShipTagger(List<Integer> watchedShipIds) {
+    this.watchedShipIds = watchedShipIds;
+  }
+
+  @Override
+  public void open(OpenContext openContext) {   // once per parallel subtask, before the first record
+    watched = new HashSet<>(watchedShipIds);
+  }
+
+  @Override
+  public String map(AisPosition p) {            // once per record. Exactly one result.
+    return p.shipId() + (watched.contains(p.shipId()) ? " WATCHED" : "");
+  }
+}
+```
+
+Using it: `positions.map(new WatchedShipTagger(List.of(1001, 1003))).name("tagger").uid("tagger")`.
+
+| | `MapFunction` | `RichMapFunction` | `RichFlatMapFunction` |
+|---|---|---|---|
+| Method | `map(in)` returns 1 out | same | `flatMap(in, Collector out)`: 0..N outputs |
+| `open()` / `close()` | no | yes | yes |
+| `getRuntimeContext()` | no | yes (metrics, parallelism, subtask index) | yes |
+| Keyed state | no | no, only on a keyed stream | no, only on a keyed stream |
+
+A lambda is enough until you need `open()`; then switch to the class.
+
+### Where does what run?
+
+```
+main() on your machine            constructor runs here, once
+   │  Flink serializes the function object (Java serialization)
+   ▼
+each parallel subtask (TaskManager)  deserialized copy → open() once → map() per record → close()
+```
+
+- Parallelism 2 means **2 copies** of the function, each with its own `open()`.
+- Anything reachable through a **non-`transient` field** must be `java.io.Serializable`, **including
+  the things inside a collection**. If not, the job fails at submission with `NotSerializableException:
+  <the class>`.
+- A `record` is **not** `Serializable` automatically. It must declare `implements java.io.Serializable`.
+- `transient` fields are skipped by serialization and come back `null`: build them in `open()`.
+- `List.of(...)`, `Arrays.asList(...)` and `ArrayList` are serializable lists.
+
+### Checking serializability in a test
+
+```java
+ClosureCleaner.ensureSerializable(new ZoneMatcher(zones));        // throws InvalidProgramException
+ZoneMatcher copy = InstantiationUtil.clone(new ZoneMatcher(zones)); // serialize + deserialize
+```
+(`org.apache.flink.api.java.ClosureCleaner`, `org.apache.flink.util.InstantiationUtil`.)
+
+### Failing fast in `open()`
+
+An exception thrown from `open()` fails the job at start, before the first record: use it for
+configuration and reference data that must be valid (`throw new IllegalArgumentException(...)`).
+
+### Records on the network: Kryo
+
+Records cross the network between subtasks (after a `keyBy`, a parallelism change, or into a collecting
+sink) and are serialized with Flink's own type-specific serializers. When a **field's type** is one Flink
+can't analyse, that field falls back to **Kryo**, shown as `GenericType<...>`:
+
+```java
+System.out.println(TypeInformation.of(MyRecord.class));
+// PojoType<..., fields = [position: PojoType<...>, zoneIds: GenericType<java.util.List>]>
+```
+
+- Kryo needs to *recreate* the object. It can't rebuild every class: immutable collections are a classic
+  failure (on Flink 1.20 it shows up as a confusing `NullPointerException` on the receiving side).
+- `env.getConfig().disableGenericTypes()` turns the silent fallback into a clear error at job start.
+- The test harness **does not serialize anything**, so it never shows these problems. A job on a
+  MiniCluster does.
+- Ways out: choose a field type Flink analyses (arrays like `String[]` and primitives/boxed types are
+  fine), or supply your own type information. In record `equals`, an array compares by identity, which is
+  a cost to know about.
+
+### Harness for non-keyed operators
+
+```java
+try (var harness = new OneInputStreamOperatorTestHarness<AisPosition, ZoneMatch>(
+    new StreamMap<>(new ZoneMatcher(zones)))) {      // StreamMap wraps a MapFunction
+  harness.open();                                    // calls your open()
+  harness.processElement(position, position.timestamp().toEpochMilli());
+  List<ZoneMatch> out = harness.extractOutputValues();
+}
+```

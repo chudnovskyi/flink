@@ -67,8 +67,8 @@ TASKS.md       day plan + all task descriptions
 ## Progress
 - [x] Task 1: first job (tests green; answers reviewed 2026-12-15)
 - [x] Task 2: keyBy, rolling reduce, type system (answers reviewed 2026-12-15)
-- [ ] Task 3: KeyedProcessFunction + ValueState + harness (AisCleaner)
-- [ ] Task 4: RichFlatMapFunction zone matching
+- [x] Task 3: KeyedProcessFunction + ValueState + harness (AisCleaner) (solution committed 2026-12-15; Claude wrote the first version at the learner's request; questions not yet reviewed)
+- [ ] Task 4: RichMapFunction zone matching, function serialization, open() lifecycle, Kryo (tests + cheat sheet part 4 written; learner implementing)
 - [ ] Task 5: enter/exit events (pure transition)
 - [ ] Task 6: calls, MapState, side outputs
 - [ ] Task 7: event time, watermarks, timers (dark vessels)
@@ -80,8 +80,12 @@ TASKS.md       day plan + all task descriptions
 
 ## Known traps planted on purpose (SPOILERS: for Claude, learner may skip)
 - `Zone` is a record and is NOT `Serializable`: passing `List<Zone>` into a function constructor
-  (Task 4) fails at job submission.
-- `Set`/`List`/`Optional` fields fall back to Kryo (`disableGenericTypes` throws). `String[]` doesn't.
+  (Task 4) fails at job submission (`NotSerializableException: vessel.domain.Zone`). Fix: `implements Serializable`.
+  The harness never serializes functions, so only `ClosureCleaner.ensureSerializable` and the MiniCluster test catch it.
+- `ZoneMatch.zoneIds` as `List<String>` is `GenericType<List>` (Kryo). Verified on Flink 1.20.3: an `ArrayList`
+  (`Collectors.toList()`) works; an immutable list (`Stream.toList()`, `List.of`) fails after a network hop with a
+  bare `NullPointerException` in Kryo; `disableGenericTypes()` throws a clear `UnsupportedOperationException`.
+  The harness can't see any of this. `String[]` or a joined `String` avoid Kryo; a custom `TypeInfo` also works.
 - Periodic watermarks + tiny bounded source = no watermark before the end (Task 7).
 - The final `Long.MAX_VALUE` watermark fires every pending event-time timer.
 - Without `AisCleaner`, lat 91 produces a bogus EXIT + ENTER for 1003.
@@ -94,3 +98,7 @@ TASKS.md       day plan + all task descriptions
 - Terminology to reinforce: key group, rescale (not "rebalance"), subtask, accumulated state.
 - Task 3 (2026-12-15): tests written (`PositionValidatorTest`, `AisCleanerTest`, `Task03CleaningJobTest`),
   cheat sheet part 3 added; learner implementing.
+- Task 3 solution: committed `AisCleaner` with `System.out.println` per record ("[ERROR] Old position..."). Fine while
+  exploring, but remove before moving on: noisy, mislabelled severity, and drops are expected behaviour. Use a logger
+  (GE: slf4j) or a metrics counter when it matters.
+- Task 4 (2026-12-15): tests written (`ZoneMatcherTest`, `Task04ZoneMatchingJobTest`), cheat sheet part 4 added.
