@@ -21,8 +21,13 @@ comes from it.
   Flink. Flink functions stay thin wrappers around them, as in GE's `VesselStopProcessor`.
 - Records for data, no mutable POJOs, no `null` in your own types (Flink state returns `null`
   for "empty": handle it at the boundary).
-- Each task gets tests that you write: plain JUnit for the logic, a test harness for operators
-  (from Task 3), and a MiniCluster test for whole jobs when it's useful.
+- **TDD: Claude writes the tests when you start a task, and you make them green.** The tests fix the
+  exact class and method names, so a new task's tests won't compile until you create those classes:
+  that's the "red" step. Don't edit the tests. If you think one is wrong, say so and we discuss
+  it. Read them too, since they're part of the lesson: plain JUnit for logic, the operator test
+  harness from Task 3, and MiniCluster tests for whole pipelines.
+- Run them with `mvn test -Dtest='Task01*'`, or from IntelliJ (it picks up the `--add-opens` from the
+  surefire config).
 
 ## Day plan (about 8 h)
 
@@ -57,11 +62,16 @@ subtasks** per operator.
 `fromSource → keyBy → process → ...` and never touches a record. `CORE/common/flink/FlinkEnvironmentBuilder.java`
 is how GE creates and configures its `env`.
 
-**Do.** Create `vessel.jobs.Task01FirstJob`:
-1. `env = LocalEnvironments.withWebUi(2)`.
-2. Source: `env.fromData(SampleData.positions())`.
-3. `filter` positions with `speedKnots > 5`, `map` them to a readable string, and `print()`.
-4. `env.execute("task-01")`.
+**Do.** Create `vessel.jobs.Task01FirstJob`. Tests: `Task01FirstJobTest`.
+1. `public static DataStream<String> describeFastPositions(DataStream<AisPosition> positions)`: `filter`
+   positions with `speedKnots > 5` (strictly), then `map` each to
+   `"<shipId> <timestamp> <speedKnots> kn"`, for example `"1001 2026-12-01T00:00:00Z 12.0 kn"`.
+2. `main`: `env = LocalEnvironments.withWebUi(2)`, source `env.fromData(SampleData.positions())`,
+   `describeFastPositions(...)`, `print()`, `env.execute("task-01")`.
+
+Why split it this way: the graph-building method takes a stream and returns a stream, so the test can
+plug in its own source and collect the output instead of `print()`. GE's job classes are built
+the same way (for example `CommodityGeometryCallsJob.getGeometryCallWithMetadataDataStream(ctx, stream)`).
 
 **Then explore. Write the answers down; I'll ask:**
 - Output lines are prefixed `1>` / `2>`. What is that number? Why is the order different from
@@ -128,13 +138,14 @@ is one. It gives you:
 **Do.** `vessel.functions.AisCleaner extends KeyedProcessFunction<Integer, AisPosition, AisPosition>`.
 Drop a position if:
 1. it's invalid: lat outside [-90, 90], lon outside [-180, 180], speed outside [0, 60], or NaN.
-   This is pure logic, so put it in its own class with plain JUnit tests.
+   This is pure logic, so it goes in its own class without Flink.
 2. it's a duplicate, or **older than or equal to** the last accepted position of that ship (stale).
 
 **Expected.** From the 30 sample positions, 26 survive. Ship 1003 loses: the duplicate 00:40, the late
 01:10, lat 91 and speed 102.
 
-**Test.** `AisCleanerTest` with the harness:
+**Tests.** Claude's `AisCleanerTest` drives your function through the operator test harness, with no job
+and no cluster. Read how it works, because it's how GE tests every stateful operator:
 ```java
 var harness = new KeyedOneInputStreamOperatorTestHarness<>(
     new KeyedProcessOperator<>(new AisCleaner()), AisPosition::shipId, Types.INT);
@@ -142,7 +153,7 @@ harness.open();
 harness.processElement(position, position.timestamp().toEpochMilli());
 assertThat(harness.extractOutputValues()).containsExactly(...);
 ```
-Write one test that proves state is **per key**: ship A's last timestamp must not make ship B's
+One of the tests proves that state is **per key**: ship A's last timestamp must not make ship B's
 older message stale.
 
 **Questions:**
@@ -183,7 +194,7 @@ again before Task 5? What does it cost, and how did GE avoid it? (Look again at 
 **Concept.** "Event detection = diff of consecutive snapshots per key." Keep the previous set of zones
 per ship in `ValueState`. On each position, compare previous vs current: new zones → `ENTER`,
 missing zones → `EXIT`. Keep the transition as a **pure function** `(previous, current) →
-(nextState, events)` with no Flink types, then test it exhaustively with plain JUnit. The Flink
+(nextState, events)` with no Flink types, so the tests can cover it exhaustively with plain JUnit. The Flink
 function just loads state, calls it, stores state and emits.
 
 **Kpler.**
@@ -237,7 +248,7 @@ which messages? This is why GE puts `AisFusionFilter` before geo-matching.
   type with a nullable end). Pick one and justify it.
 
 **Expected:** 3 closed calls (1001 anchorage 3 h, 1001 Rotterdam 5 h 30 m, 1002 Dover 1 h 30 m),
-1003's call stays open, and 0 anomalies. Write a harness test that does produce anomalies.
+1003's call stays open, and 0 anomalies. The harness tests also feed anomalies on purpose.
 
 ---
 
@@ -293,8 +304,8 @@ which messages? This is why GE puts `AisFusionFilter` before geo-matching.
   bounded source emits a final `Long.MAX_VALUE` watermark at the end? Is it real?
 - Rerun with parallelism 2, then with a source parallelism of 2 (hint: `fromData` is always parallelism 1;
   what would an idle Kafka partition do to the watermark?).
-- In the harness: `harness.processWatermark(ts)` drives event time by hand. Write a test that
-  proves the timer is pushed back by new messages.
+- In the harness, `harness.processWatermark(ts)` drives event time by hand. Read the test that
+  proves new messages push the timer back.
 
 ---
 
@@ -307,7 +318,8 @@ Build `StopDetector` combining Tasks 3, 5, 6 and 7, modelled on `GE/vessel_stops
 - After 1 h of continuous low speed it becomes an **open stop** (emit `StopStarted`).
 - Speed ≥ 1 kn closes it (emit `StopEnded` with the duration).
 - Optional: an event-time timer closes stops of ships that went dark for 6 h.
-- Pure transition function + state record + thin Flink wrapper + exhaustive JUnit for the transition.
+- Pure transition function + state record + thin Flink wrapper. Claude's tests cover the transition
+  exhaustively, so design your state machine before you open them: they reveal the edge cases.
 
 **Expected:**
 - 1001: stop at the anchorage 01:00–03:00 (open at 02:00, closed at 03:00) and in Rotterdam 04:30–08:00.

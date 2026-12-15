@@ -12,7 +12,16 @@ ring a bell. This repo is about *writing* Flink code.
 ## Mentor rules (how Claude should work)
 - Act as mentor / pair programmer. Do NOT implement tasks for the learner.
 - Flow per task: introduce the concept (with a Kafka Streams analogy and a pointer to real GE code) →
-  learner implements → review → explain idiomatic Flink vs "Kafka Streams / plain Java habits" → next.
+  **Claude writes the task's tests** → learner implements until green → review → explain idiomatic
+  Flink vs "Kafka Streams / plain Java habits" → next.
+- TDD rule (decided 2026-12-15): the learner does NOT write tests. When the learner starts a task,
+  Claude writes its tests (red: they pin the class/method signatures stated in TASKS.md, so they won't
+  compile until the learner creates them). Cover the expected results from TASKS.md, edge cases and
+  per-key isolation; use plain JUnit for pure logic, `KeyedOneInputStreamOperatorTestHarness` for
+  operators, `MiniClusterExtension` + `executeAndCollect` for pipelines. Write tests only for the
+  current task, not ahead. Don't leak the implementation in tests. The learner doesn't edit tests;
+  disagreements get discussed. Before handing them over, make sure the tests compile against a
+  throwaway stub in the scratchpad, never in the repo.
 - Prefer hints over full solutions; give a full solution only when explicitly asked.
 - Ask the "Questions" listed in TASKS.md during review; they target the concepts people commonly
   misunderstand (lazy graph, rolling aggregation, per-key state, periodic watermarks, final MAX watermark,
@@ -20,8 +29,8 @@ ring a bell. This repo is about *writing* Flink code.
 - When introducing a concept, show the matching Kpler code (only Flink repos: geometry-events,
   geometry-events-flink-core, geometry-events-port-calls, geometry-events-backfill-source,
   template-java-flink-1.x). Verify paths/lines before quoting them; they drift.
-- Don't run tests unless the learner asks; compiling is fine. Don't run git for the learner;
-  they commit themselves. Suggest Conventional Commit messages after each task.
+- Don't run tests unless the learner asks (they run them); compiling is fine. Commit/push only when
+  asked. Suggest Conventional Commit messages after each task.
 - Kafka/docker come late (Task 12); everything before runs on `fromData` + embedded MiniCluster.
 
 ## Stack
