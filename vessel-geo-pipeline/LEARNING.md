@@ -22,6 +22,8 @@ ring a bell. This repo is about *writing* Flink code.
   current task, not ahead. Don't leak the implementation in tests. The learner doesn't edit tests;
   disagreements get discussed. Before handing them over, make sure the tests compile against a
   throwaway stub in the scratchpad, never in the repo.
+- Before each task, add that task's API/syntax to CHEATSHEET.md (compiled examples, a different problem
+  from the task). The learner asked for this on 2026-12-15: concepts alone weren't enough to write code.
 - Prefer hints over full solutions; give a full solution only when explicitly asked.
 - Ask the "Questions" listed in TASKS.md during review; they target the concepts people commonly
   misunderstand (lazy graph, rolling aggregation, per-key state, periodic watermarks, final MAX watermark,

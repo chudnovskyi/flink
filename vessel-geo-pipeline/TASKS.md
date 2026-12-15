@@ -13,6 +13,8 @@ Each task introduces one or two Flink concepts, in roughly the order GE needs th
 `--add-opens java.base/java.util=ALL-UNNAMED --add-opens java.base/java.lang=ALL-UNNAMED`), or
 `mvn -q compile exec:exec -Dexec.mainClass=vessel.jobs.Task01FirstJob`.
 
+**Syntax:** `CHEATSHEET.md` has the API for each task, with examples. Read its part for the task first.
+
 **Test data:** `SampleData` describes three ships and what happens to them. Every "expected" below
 comes from it.
 
