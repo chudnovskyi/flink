@@ -396,3 +396,89 @@ try (var harness = new OneInputStreamOperatorTestHarness<AisPosition, ZoneMatch>
   List<ZoneMatch> out = harness.extractOutputValues();
 }
 ```
+
+---
+
+## Part 5: pure transition function + keyed state (Task 5)
+
+### The pattern: logic without Flink, a thin wrapper with Flink
+
+Put the decision in a plain static method that takes the previous state and the new input and returns
+what to do. The Flink function only loads state, calls it, stores the result and emits. This example
+reports when a ship crosses the 5-knot line:
+
+```java
+public class SpeedCrossingDetector extends KeyedProcessFunction<Integer, AisPosition, String> {
+
+  // Pure: no Flink types, no state access. Test it with plain JUnit, every case, in milliseconds.
+  static Optional<String> crossing(boolean wasFast, boolean isFast) {
+    if (!wasFast && isFast) return Optional.of("SPEEDED_UP");
+    if (wasFast && !isFast) return Optional.of("SLOWED_DOWN");
+    return Optional.empty();
+  }
+
+  private transient ValueState<Boolean> wasFast;
+
+  @Override
+  public void open(OpenContext openContext) {
+    wasFast = getRuntimeContext().getState(new ValueStateDescriptor<>("wasFast", Types.BOOLEAN));
+  }
+
+  @Override
+  public void processElement(AisPosition p, Context ctx, Collector<String> out) throws Exception {
+    boolean before = Boolean.TRUE.equals(wasFast.value()); // null = never seen: decide what that means
+    boolean now = p.speedKnots() > 5.0;
+    crossing(before, now).ifPresent(out::collect);          // emit 0 or 1 events
+    wasFast.update(now);                                    // store for the next record of THIS ship
+  }
+}
+```
+
+Two habits worth copying:
+- **Handle `null` at the boundary.** `state.value()` returns `null` for a key with no state yet. Convert it
+  once, in the wrapper, so the pure function never sees `null`.
+- **Emit many events from one record:** `events.forEach(out::collect);`, or a loop calling `out.collect(e)`.
+
+### State that holds a collection: give it a real type
+
+`ValueState<List<String>>` needs a `TypeInformation<List<String>>` for the descriptor:
+
+```java
+new ValueStateDescriptor<>("previousZoneIds", Types.LIST(Types.STRING)); // Flink's own list serializer
+```
+
+| You write | Flink serializes with | Notes |
+|---|---|---|
+| `Types.LIST(Types.STRING)` | `ListSerializer` | Native: no Kryo, state can evolve. Any `List` implementation works when writing; you read back an `ArrayList`. |
+| `Types.MAP(Types.STRING, Types.INT)` | `MapSerializer` | Same idea for maps. |
+| `Types.OBJECT_ARRAY(Types.STRING)` | array serializer | `String[]`. |
+| `TypeInformation.of(new TypeHint<List<String>>() {})` | Kryo (`GenericType`) | Flink can't see through the interface here. |
+| `TypeInformation.of(MyRecord.class)` | `PojoSerializer` | For your own records, as in Task 3. |
+
+(`Types` is `org.apache.flink.api.common.typeinfo.Types`.) Remember Task 4: the same problem as a
+field inside a record in the *stream* is harder to avoid. In *state*, you pick the type yourself.
+
+### Keying by something inside the record
+
+```java
+matches.keyBy(m -> m.position().shipId())       // key = a nested value; the lambda returns Integer
+```
+
+The lambda's return type must be something Flink can analyse (`Integer`, `String`, a record of those).
+
+### `reinterpretAsKeyedStream` (experiment 2 only)
+
+```java
+KeyedStream<ZoneMatch, Integer> keyed =
+    DataStreamUtils.reinterpretAsKeyedStream(matches, m -> m.position().shipId());
+```
+
+It tells Flink "this stream is **already** partitioned exactly like a `keyBy` on this key", so no shuffle
+happens. If you're wrong, records land on subtasks that don't hold their key's state, and the results
+are silently wrong. It's `org.apache.flink.streaming.api.datastream.DataStreamUtils`.
+
+### Testing the wrapper
+
+Same keyed harness as Task 3 (`KeyedOneInputStreamOperatorTestHarness`), with `m -> m.position().shipId()` as
+the key selector. The restore pattern (`snapshot` → new harness → `initializeState` → `open`) works the
+same way for any state.

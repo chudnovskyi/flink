@@ -68,8 +68,8 @@ TASKS.md       day plan + all task descriptions
 - [x] Task 1: first job (tests green; answers reviewed 2026-12-15)
 - [x] Task 2: keyBy, rolling reduce, type system (answers reviewed 2026-12-15)
 - [x] Task 3: KeyedProcessFunction + ValueState + harness (AisCleaner) (solution committed 2026-12-15; Claude wrote the first version at the learner's request; questions not yet reviewed)
-- [ ] Task 4: RichMapFunction zone matching, function serialization, open() lifecycle, Kryo (tests + cheat sheet part 4 written; learner implementing)
-- [ ] Task 5: enter/exit events (pure transition)
+- [x] Task 4: RichMapFunction zone matching, function serialization, open() lifecycle, Kryo (solution committed 7ce7fa8; Q1 reviewed: learner thought the constructor runs per subtask; Q2/Q3 unanswered)
+- [ ] Task 5: enter/exit events (pure transition + KeyedProcessFunction; tests + cheat sheet part 5 written; learner implementing)
 - [ ] Task 6: calls, MapState, side outputs
 - [ ] Task 7: event time, watermarks, timers (dark vessels)
 - [ ] Task 8: CHALLENGE, stops
@@ -86,6 +86,13 @@ TASKS.md       day plan + all task descriptions
   (`Collectors.toList()`) works; an immutable list (`Stream.toList()`, `List.of`) fails after a network hop with a
   bare `NullPointerException` in Kryo; `disableGenericTypes()` throws a clear `UnsupportedOperationException`.
   The harness can't see any of this. `String[]` or a joined `String` avoid Kryo; a custom `TypeInfo` also works.
+- Task 5: raw stream without the cleaner (parallelism 1) gives ship 1003 two bogus events: EXIT NLRTM-ANCH 02:10
+  (lat 91 → no zone) and ENTER NLRTM-ANCH 02:40 (speed 102, valid location). Verified.
+- Task 5: order per ship survives the second `keyBy` only because the first `keyBy` already routed each ship's
+  records through one subtask; a `rebalance()` in between (or no first `keyBy`, parallelism > 1) would interleave
+  them. Not covered by a test on purpose: it's question 2.
+- Task 5: `Types.LIST(Types.STRING)` is the way out of Kryo for state (answers Task 4 q2). A `TypeHint<List<String>>`
+  or `TypeInformation.of` still gives `GenericType<List>`. Tests can't see the difference (restore works with Kryo too).
 - Periodic watermarks + tiny bounded source = no watermark before the end (Task 7).
 - The final `Long.MAX_VALUE` watermark fires every pending event-time timer.
 - Without `AisCleaner`, lat 91 produces a bogus EXIT + ENTER for 1003.
@@ -102,3 +109,4 @@ TASKS.md       day plan + all task descriptions
   exploring, but remove before moving on: noisy, mislabelled severity, and drops are expected behaviour. Use a logger
   (GE: slf4j) or a metrics counter when it matters.
 - Task 4 (2026-12-15): tests written (`ZoneMatcherTest`, `Task04ZoneMatchingJobTest`), cheat sheet part 4 added.
+- Task 5 (2026-12-15): tests written (`ZoneTransitionsTest`, `GeometryEventsDetectorTest`, `Task05GeometryEventsJobTest`), cheat sheet part 5 added.

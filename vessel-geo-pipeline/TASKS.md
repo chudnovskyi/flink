@@ -237,8 +237,27 @@ function just loads state, calls it, stores state and emits.
 - `GE/vessel_stops/VesselStopProcessor.java`: `processMessage(...)` returns a `Transition`
   (~lines 142–160): the pure-function pattern this task asks for.
 
-**Do.** Record `GeometryEvent(int shipId, String zoneId, EventType type /* ENTER, EXIT */, Instant timestamp)`.
-`GeometryEventsDetector extends KeyedProcessFunction<Integer, ZoneMatch, GeometryEvent>`.
+**Do.** Syntax: `CHEATSHEET.md`, part 5. Six pieces:
+1. `vessel.domain.EventType`: an enum with `ENTER` and `EXIT`.
+2. `vessel.domain.GeometryEvent`: a record `(int shipId, String zoneId, EventType type, Instant timestamp)`.
+3. `vessel.domain.Transition`: a record `(List<String> nextState, List<GeometryEvent> events)`.
+4. `vessel.domain.ZoneTransitions` with the **pure** function
+   `public static Transition transition(List<String> previous, ZoneMatch current)`. `previous` is never `null`.
+   - An `EXIT` for every zone in `previous` that's not in `current`, in the order of `previous`. Then an
+     `ENTER` for every zone in `current` that's not in `previous`, in the order of `current`.
+   - Each event has the ship id and the timestamp of the **current** position.
+   - `nextState` is the current zone ids. A different order of the same zones is not a change.
+   - Tests: `ZoneTransitionsTest`, plain JUnit. No Flink in this class.
+5. `vessel.functions.GeometryEventsDetector extends KeyedProcessFunction<Integer, ZoneMatch, GeometryEvent>`
+   (no-arg constructor): per ship, a `ValueState` with the previous zone ids; first time (`null`) means
+   "no zones". Load, call the pure function, store `nextState`, emit the events. Tests:
+   `GeometryEventsDetectorTest`.
+6. `vessel.jobs.Task05GeometryEventsJob` with `public static DataStream<GeometryEvent> detect(DataStream<ZoneMatch>)`
+   (key by the ship id, `.name(...)`, `.uid(...)`) and a `main`: sample data → `clean` → `matchZones` →
+   `detect` → `print()`, parallelism 2. Tests: `Task05GeometryEventsJobTest`.
+
+**Hint on the state type.** `ValueState<List<String>>` needs a type for its descriptor. Look at what
+Task 4 question 2 asked, and at part 5 of the cheat sheet.
 
 **Expected (7 events):**
 | ship | zone | ENTER | EXIT |
@@ -248,8 +267,22 @@ function just loads state, calls it, stores state and emits.
 | 1002 | DOVER | 00:30 | 02:00 |
 | 1003 | NLRTM-ANCH | 00:40 | none (goes dark) |
 
-**Experiment.** Temporarily bypass the cleaner. How many bogus events does ship 1003 produce, and from
-which messages? This is why GE puts `AisFusionFilter` before geo-matching.
+**Experiments.**
+1. Temporarily bypass the cleaner (parallelism 1). How many bogus events does ship 1003 produce, and from
+   which messages? This is why GE puts `AisFusionFilter` before geo-matching.
+2. After `AisCleaner` and `ZoneMatcher`, the stream is not keyed any more, so `detect` has to `keyBy` again.
+   Look at the Web UI: how many boxes, and where is the new exchange? Then replace the second `keyBy` with
+   `DataStreamUtils.reinterpretAsKeyedStream(matches, m -> m.position().shipId())` (the trick GE uses in
+   `GeometryEventsJob`). What changes in the Web UI, and why is it only safe in this exact position?
+
+**Questions:**
+1. Answer to experiment 1, in your words: which two messages create the bogus events, and why would an EXIT
+   "at sea" at 02:10 be wrong for a real customer?
+2. A ship's events must come out in the order they happened, even after a second `keyBy`. Why does that still
+   hold here? (Hint: which subtask did each ship's records already belong to, before the second `keyBy`?)
+   What would break it, for example a `rebalance()` between `matchZones` and `detect`?
+3. Your state descriptor: which type did you give it, and what would Flink use if you had written
+   `TypeInformation.of(new TypeHint<List<String>>() {})` instead?
 
 ---
 
