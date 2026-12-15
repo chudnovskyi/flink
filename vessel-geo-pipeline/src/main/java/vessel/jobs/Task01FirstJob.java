@@ -8,7 +8,7 @@ import vessel.domain.AisPosition;
 public class Task01FirstJob {
 
   public static void main(String[] args) throws Exception {
-    StreamExecutionEnvironment env = LocalEnvironments.withWebUi(1);
+    StreamExecutionEnvironment env = LocalEnvironments.withWebUi(2);
 
     DataStream<AisPosition> positions = env.fromData(SampleData.positions());
     describeFastPositions(positions).print();
