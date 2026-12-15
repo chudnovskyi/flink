@@ -66,7 +66,7 @@ TASKS.md       day plan + all task descriptions
 
 ## Progress
 - [x] Task 1: first job (tests green; answers reviewed 2026-12-15)
-- [ ] Task 2: keyBy, rolling reduce, type system
+- [x] Task 2: keyBy, rolling reduce, type system (answers reviewed 2026-12-15)
 - [ ] Task 3: KeyedProcessFunction + ValueState + harness (AisCleaner)
 - [ ] Task 4: RichFlatMapFunction zone matching
 - [ ] Task 5: enter/exit events (pure transition)
@@ -87,4 +87,10 @@ TASKS.md       day plan + all task descriptions
 - Without `AisCleaner`, lat 91 produces a bogus EXIT + ENTER for 1003.
 
 ## Review notes / learner tendencies
-(none yet)
+- Task 1–2: solid on the basics. Took the style feedback at once (2 spaces, `5.0`, ternary, `soFar`/`next`).
+- Left a `Thread.sleep` inside the function under test (Task 2): exploration hacks belong in `main`.
+- Skipped `disableGenericTypes()` in `main` (Task 2 step 2): the tests cover it, check if it was understood.
+- Answers describe mechanism well but sometimes miss the *why* (Task 2 Q1: why emit per record).
+- Terminology to reinforce: key group, rescale (not "rebalance"), subtask, accumulated state.
+- Task 3 (2026-12-15): tests written (`PositionValidatorTest`, `AisCleanerTest`, `Task03CleaningJobTest`),
+  cheat sheet part 3 added; learner implementing.

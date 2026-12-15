@@ -208,3 +208,90 @@ System.out.println(t);                                 // PojoType<vessel.domain
 
 Lists, maps, `Optional` and your own non-record classes without a public no-arg constructor tend to
 end up generic. With `disableGenericTypes()`, that becomes an exception at job start that names the type.
+
+---
+
+## Part 3: `KeyedProcessFunction` and `ValueState` (Task 3)
+
+### The skeleton
+
+`KeyedProcessFunction<K, IN, OUT>` is a class you extend, for a stream that went through `keyBy`.
+This example emits a position only if the ship is faster than at its previous position (the first
+position of a ship always passes):
+
+```java
+public class SpeedingUp extends KeyedProcessFunction<Integer, AisPosition, AisPosition> {
+  //                                                  ^ key      ^ in         ^ out
+
+  private transient ValueState<Double> previousSpeed; // a handle, not the value itself
+
+  @Override
+  public void open(OpenContext openContext) {          // once per parallel subtask, before any record
+    previousSpeed =
+        getRuntimeContext().getState(new ValueStateDescriptor<>("previousSpeed", Types.DOUBLE));
+  }
+
+  @Override
+  public void processElement(AisPosition p, Context ctx, Collector<AisPosition> out)
+      throws Exception {
+    Double previous = previousSpeed.value();           // null if this ship has no value yet
+    if (previous == null || p.speedKnots() > previous) {
+      out.collect(p);                                  // emit: 0, 1 or many times per record
+    }
+    previousSpeed.update(p.speedKnots());              // store for the next record of THIS ship
+  }
+}
+```
+
+Wiring it in:
+```java
+positions
+    .keyBy(AisPosition::shipId)
+    .process(new SpeedingUp())
+    .name("speeding-up")   // label in the Web UI
+    .uid("speeding-up");   // stable identity of the operator's state (Task 10); set it on every stateful operator
+```
+
+### What each piece does
+
+| Piece | Notes |
+|---|---|
+| `ValueState<T>` | **One value per key.** The same field `previousSpeed` gives ship 1001's value while a record of ship 1001 is processed, and ship 1002's value for a record of ship 1002. You never pass the key. |
+| `state.value()` | Current value for the current key, or `null` if none yet. Handle `null` explicitly (a `Double`, not a `double`). |
+| `state.update(v)` | Set the value for the current key. |
+| `state.clear()` | Remove it (the next `value()` returns `null`). |
+| `ValueStateDescriptor<>(name, typeInfo)` | The state's **name** and its type. The name identifies the state in checkpoints, so renaming it later loses the data. |
+| `Types.INSTANT`, `Types.LONG`, `Types.DOUBLE`, `Types.STRING`, `Types.INT` | From `org.apache.flink.api.common.typeinfo.Types`. For your own records use `TypeInformation.of(MyRecord.class)`. |
+| `Collector<OUT> out` | `out.collect(x)`. Call it 0..N times. Not calling it **is how you drop a record**. |
+| `ctx.getCurrentKey()` | The key of the record being processed. Timers and side outputs live on `ctx` too (Tasks 6–7). |
+| `open(OpenContext)` | Flink 1.20's form. GE still has the older, deprecated `open(Configuration)`. Both work. |
+| `transient` | On fields that hold state handles. It's related to the first question of this task. |
+
+### Rules of thumb
+
+- Create state handles in `open()`, never in the constructor and never as a plain `new`.
+- `processElement` declares `throws Exception` because `state.value()` and `update()` do.
+- Don't keep per-ship data in a normal Java field (a `HashMap`, a counter): it isn't saved by
+  checkpoints and is lost on restart. One of the tests catches that.
+- Order of operations matters when state is involved. Decide first whether a record is accepted,
+  then update state **only for accepted records**, then emit.
+
+### NaN hint for the validator
+
+Every comparison with `NaN` is `false`: `Double.NaN < 0`, `Double.NaN > 90` and `Double.NaN == Double.NaN`
+are all `false`. A check written as `lat < -90 || lat > 90` therefore **accepts** NaN as "not out of
+range". Think about which way round to write the check so that NaN fails it.
+
+### Reading the harness test
+
+`AisCleanerTest` runs your function without a job:
+```java
+var harness = new KeyedOneInputStreamOperatorTestHarness<>(
+    new KeyedProcessOperator<>(new AisCleaner()), AisPosition::shipId, Types.INT);
+harness.open();                                              // calls your open()
+harness.processElement(position, position.timestamp().toEpochMilli()); // one record, one key
+harness.extractOutputValues();                               // everything emitted so far
+OperatorSubtaskState snapshot = harness.snapshot(1L, 1L);    // what a checkpoint would store
+```
+A second harness with `initializeState(snapshot)` before `open()` simulates a restart. That's how GE tests
+recovery (`GE-test/common/flink/OperatorRecoveryTestUtils.java`).

@@ -139,26 +139,26 @@ is one. It gives you:
   `KeyedOneInputStreamOperatorTestHarness`. That's how GE tests every stateful operator without
   running a job.
 
-**Do.** `vessel.functions.AisCleaner extends KeyedProcessFunction<Integer, AisPosition, AisPosition>`.
-Drop a position if:
-1. it's invalid: lat outside [-90, 90], lon outside [-180, 180], speed outside [0, 60], or NaN.
-   This is pure logic, so it goes in its own class without Flink.
-2. it's a duplicate, or **older than or equal to** the last accepted position of that ship (stale).
+**Do.** Syntax: `CHEATSHEET.md`, part 3. Three classes:
+1. `vessel.domain.PositionValidator` with `public static boolean isValid(AisPosition p)`: lat in
+   [-90, 90], lon in [-180, 180], speed in [0, 60], bounds inclusive, and **NaN or infinite is invalid**.
+   Pure logic, no Flink. Tests: `PositionValidatorTest`.
+2. `vessel.functions.AisCleaner extends KeyedProcessFunction<Integer, AisPosition, AisPosition>` with a
+   no-arg constructor. Per ship, it forwards a position only if it's valid **and** strictly newer than
+   the last **accepted** position of that ship. Duplicates, equal timestamps (even with different
+   coordinates) and older positions are dropped. Only an accepted position updates the state. Tests:
+   `AisCleanerTest`, run through the operator test harness.
+3. `vessel.jobs.Task03CleaningJob` with `public static DataStream<AisPosition> clean(DataStream<AisPosition>)`
+   (`keyBy(shipId)`, your function, `.name(...)`, `.uid(...)`) and a `main` like Task 2's
+   (parallelism 2, `print()`). Tests: `Task03CleaningJobTest`.
 
 **Expected.** From the 30 sample positions, 26 survive. Ship 1003 loses: the duplicate 00:40, the late
-01:10, lat 91 and speed 102.
+01:10, lat 91 and speed 102. Ships 1001 and 1002 lose nothing.
 
-**Tests.** Claude's `AisCleanerTest` drives your function through the operator test harness, with no job
-and no cluster. Read how it works, because it's how GE tests every stateful operator:
-```java
-var harness = new KeyedOneInputStreamOperatorTestHarness<>(
-    new KeyedProcessOperator<>(new AisCleaner()), AisPosition::shipId, Types.INT);
-harness.open();
-harness.processElement(position, position.timestamp().toEpochMilli());
-assertThat(harness.extractOutputValues()).containsExactly(...);
-```
-One of the tests proves that state is **per key**: ship A's last timestamp must not make ship B's
-older message stale.
+**Tests.** All written by Claude. Read `AisCleanerTest` carefully: it's how GE tests every stateful
+operator without a cluster. The last test snapshots the state and restores it into a new operator,
+like a checkpoint after a crash. An implementation that keeps the last timestamps in a plain Java map
+would pass every other test and fail that one. Don't read it as a trap: it's the point of this task.
 
 **Questions:**
 - Why must state be created in `open()` and not in the constructor? (Hint: where does the
