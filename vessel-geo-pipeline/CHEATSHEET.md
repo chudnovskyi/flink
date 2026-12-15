@@ -120,3 +120,91 @@ import vessel.data.SampleData;
 import vessel.domain.AisPosition;
 ```
 (IntelliJ adds them with Alt+Enter. Pick the `org.apache.flink.streaming.api...` ones.)
+
+---
+
+## Part 2: keyed streams and reduce (Task 2)
+
+### `keyBy`: from `DataStream` to `KeyedStream`
+
+```java
+KeyedStream<AisPosition, Integer> byShip = positions.keyBy(AisPosition::shipId);
+//          ^ record type  ^ key type
+```
+
+- `keyBy` takes a **key selector**: a function from record to key. A method reference or lambda is
+  enough: `keyBy(p -> p.shipId())`.
+- Every record with the same key goes to the same parallel subtask. Records are **hash-partitioned**
+  over the network, which is why a `keyBy` always splits your chain into a new box in the Web UI.
+- The key must have a stable `hashCode`/`equals`: use `Integer`, `Long`, `String` or a record of those. Never
+  an array, an enum (its hash differs between JVMs, so a restore breaks), or a POJO without `hashCode`.
+- A `KeyedStream` is still a stream: you can `.map`, `.filter` and `.print()` on it, but
+  its special methods (`reduce`, `maxBy`, `process`, later) work **per key**.
+
+Class style, when you need one (rare for key selectors):
+```java
+class ByShip implements KeySelector<AisPosition, Integer> {
+  @Override
+  public Integer getKey(AisPosition p) {
+    return p.shipId();
+  }
+}
+positions.keyBy(new ByShip());
+```
+
+### `reduce`: a rolling aggregation per key
+
+```java
+DataStream<AisPosition> latest =
+    positions.keyBy(AisPosition::shipId).reduce((older, newer) -> newer);
+//                                                ^ so far   ^ new record
+```
+
+`ReduceFunction<T>` takes two `T` and returns one `T`:
+- 1st argument: what was accumulated **for this key** so far (Flink keeps it in state for you).
+- 2nd argument: the record that has just arrived.
+- The returned value becomes the new accumulated value **and is emitted downstream immediately**.
+- The first record of a key is emitted as it is, without calling your function.
+- Input and output type must be the same. Need a different output type? That's `aggregate` (Task 11)
+  or a `KeyedProcessFunction` (Task 3).
+
+Class style:
+```java
+class FurthestNorth implements ReduceFunction<AisPosition> {
+  @Override
+  public AisPosition reduce(AisPosition soFar, AisPosition next) {
+    return next.lat() > soFar.lat() ? next : soFar; // returning an existing record is fine
+  }
+}
+positions.keyBy(AisPosition::shipId).reduce(new FurthestNorth());
+```
+
+Because an endless stream has no "last record of this key", `reduce` emits **once per input record**.
+A bounded stream (like ours) doesn't change that. If you only want the final value per key, take the
+last record per key yourself (in a test, group `executeAndCollect()` results).
+
+### Built-in shortcuts on a `KeyedStream`
+
+```java
+keyed.maxBy("speedKnots");   // whole record with the max value of the field (POJO field name)
+keyed.minBy("speedKnots");
+```
+After Task 2 passes, swap your `reduce` for `maxBy("speedKnots")` and compare: the same result? The same
+on ties? Field names are plain strings, so a typo fails at **job start**, not at compile time. That's
+why GE writes functions.
+
+### Types: what Flink does with your records
+
+```java
+env.getConfig().disableGenericTypes();                 // fail instead of falling back to Kryo
+TypeInformation<AisPosition> t = TypeInformation.of(AisPosition.class);
+System.out.println(t);                                 // PojoType<vessel.domain.AisPosition, fields = [...]>
+```
+
+| `TypeInformation` | Meaning | Serialized with |
+|---|---|---|
+| `PojoTypeInfo` | records and POJOs whose fields are all analysable | Flink's `PojoSerializer`: fast, supports state evolution |
+| `GenericTypeInfo` | anything Flink can't analyse | **Kryo**: slow, and breaks state evolution |
+
+Lists, maps, `Optional` and your own non-record classes without a public no-arg constructor tend to
+end up generic. With `disableGenericTypes()`, that becomes an exception at job start that names the type.

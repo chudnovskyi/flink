@@ -65,7 +65,7 @@ TASKS.md       day plan + all task descriptions
 ```
 
 ## Progress
-- [ ] Task 1: first job
+- [x] Task 1: first job (tests green; answers reviewed 2026-12-15)
 - [ ] Task 2: keyBy, rolling reduce, type system
 - [ ] Task 3: KeyedProcessFunction + ValueState + harness (AisCleaner)
 - [ ] Task 4: RichFlatMapFunction zone matching

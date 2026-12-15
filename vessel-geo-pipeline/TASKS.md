@@ -104,11 +104,13 @@ and `DataStreamUtils.reinterpretAsKeyedStream` (~lines 87, 133), a trick to skip
 is *already* partitioned correctly. Also see the Javadoc in
 `GE/geometry_calls_commodity_metadata/CommodityGeometryCallsJob.java` (~line 28).
 
-**Do.** `Task02PerVesselJob`:
-1. Key by `shipId`. Use `reduce` to keep, per ship, the position with the **max speed seen so far**,
-   and print it.
-2. Add `env.getConfig().disableGenericTypes()` at the start. Does the job still run? (If it throws,
-   something fell back to Kryo. Find out what.)
+**Do.** `vessel.jobs.Task02PerVesselJob`. Syntax: `CHEATSHEET.md`, part 2. Tests: `Task02PerVesselJobTest`.
+1. `public static DataStream<AisPosition> maxSpeedSoFar(DataStream<AisPosition> positions)`: key by
+   `shipId` and use `reduce` to keep, per ship, the position with the **max speed seen so far**.
+   Return the whole winning `AisPosition`, not just its speed.
+2. `main`, as in Task 1 with parallelism 2: source, `maxSpeedSoFar(...)`, `print()`, `execute`. In
+   `main` and nowhere else, add `env.getConfig().disableGenericTypes()` first. The tests already
+   run your function that way too.
 
 **Questions:**
 - `reduce` printed many lines per ship, not one. Why? (Keyword: **rolling aggregation**. An unbounded
